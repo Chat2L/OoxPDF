@@ -2,10 +2,11 @@
 
 EMF `BitBlt`, `StretchBlt`, and `StretchDIBits` now evaluate ROP3 truth tables rather
 than accepting only SRCCOPY. Source-independent brush/black/white fills and inverse
-fills work without a source DIB. Destination-dependent operations read previously
+fills work without a source DIB. A source-free pattern operation with the hollow (null)
+brush paints nothing, as in GDI. Destination-dependent operations read previously
 painted opaque bitmap pixels or solid, unstroked rectangle fills. All 256 Boolean
-ROP truth tables share one implementation. Pattern operands currently require a
-solid brush.
+ROP truth tables share one implementation. Other pattern operands currently require
+a solid brush.
 
 Identity pixels stay transparent. This also supports the common SRCAND mask plus
 SRCPAINT image sequence without inventing a white background. A ROP that requires

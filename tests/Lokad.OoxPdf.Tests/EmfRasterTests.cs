@@ -50,6 +50,25 @@ internal static class EmfRasterTests
         TestAssert.Equal(0, EmfScene.Read(Emf(2, 1, Blt(76, 0xAA, null))).Ops.Count);
     }
 
+    // Slide pictures saved by PowerPoint open with a PATCOPY over the frame while the stock
+    // NULL_BRUSH is selected, then draw the picture. GDI paints nothing with the hollow brush
+    // (as did this player before ROP3 evaluation, and LibreOffice); flagging the record sent
+    // decks that already rendered natively to the fallback renderer.
+    public static void EmfPatternRopWithNullBrushPaintsNothing()
+    {
+        byte[] nullBrush = Record(37, 12); Put(nullBrush, 8, unchecked((int)0x80000005));
+        byte[] whiteBrush = Record(37, 12); Put(whiteBrush, 8, unchecked((int)0x80000000));
+        byte[] picture = [10, 20, 30, 40, 50, 60];
+        var scene = EmfScene.Read(Emf(2, 1, nullBrush, Blt(76, 0xF0, null), whiteBrush, Blt(81, 0xCC, picture), nullBrush, Blt(76, 0xAA, null)));
+        var bitmap = (EmfBitmapOp)scene.Ops.Single();
+        using var pixels = scene.DecodeBitmap(bitmap);
+        TestAssert.True(pixels.Rgb.SequenceEqual(picture), "The picture must render unchanged over the hollow-brush PATCOPY.");
+        foreach (byte rop in new byte[] { 0xF0, 0x0F, 0x5A, 0xA0 })
+            TestAssert.Equal(0, EmfScene.Read(Emf(2, 1, nullBrush, Blt(76, rop, null))).Ops.Count);
+        // Source-and-pattern operations with the hollow brush are not evaluated yet and stay diagnosed.
+        TestAssert.Throws<NotSupportedException>(() => EmfScene.Read(Emf(2, 1, nullBrush, Blt(76, 0xC0, picture))));
+    }
+
     public static void EmfDestinationCompositingRespectsExcludedClipHoles()
     {
         var save = Record(33, 8);

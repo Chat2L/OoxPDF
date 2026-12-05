@@ -111,6 +111,50 @@ internal static class DocxCachedComplexFieldTests
         TestAssert.DoesNotContain("99", painted);
     }
 
+    // Word's "Page X of Y" building block writes `PAGE  \* Arabic  \* MERGEFORMAT`. Arabic is the
+    // default number format, so these counters must follow the output pagination; freezing
+    // their cached text printed "Page 1 of 9" on every page of a 15-page production document.
+    public static void DocxComplexPageCountersWithDefaultFormatSwitchesRemainDynamic()
+    {
+        string[] codes =
+        [
+            "PAGE  \\* Arabic  \\* MERGEFORMAT", "NUMPAGES  \\* Arabic  \\* MERGEFORMAT", " PAGE \\* MERGEFORMAT \\* arabic ",
+            "page \\*Arabic", "NUMPAGES \\* CHARFORMAT \\* ARABIC", "PAGE \\* MergeFormat", "NUMPAGES\t\\*\tArabic"
+        ];
+        foreach (string code in codes)
+        {
+            var (doc, diagnostics, _) = Read(Paragraph(Field(code, Text("9"))));
+            string expected = code.TrimStart().StartsWith("PAGE", StringComparison.OrdinalIgnoreCase) ? "{PAGE}" : "{NUMPAGES}";
+            TestAssert.Equal(expected, Display(doc));
+            NoFieldRisk(diagnostics);
+        }
+    }
+
+    public static void DocxHeaderPageXOfYWithArabicSwitchesPaintsEachPage()
+    {
+        string header = Paragraph(Text("Page ") + Field("PAGE  \\* Arabic  \\* MERGEFORMAT", Text("1")) +
+            Text(" of ") + Field("NUMPAGES  \\* Arabic  \\* MERGEFORMAT", Text("9")));
+        string body = Paragraph(Text("First")) + Paragraph("<w:r><w:br w:type=\"page\"/></w:r>" + Text("Second"));
+        var (doc, diagnostics, _) = Read(body, header);
+        NoFieldRisk(diagnostics);
+        var pages = new DocxRenderer(new PortableRenderingTests.PinnedResolver(), OoxPdfDocxMarkupMode.Final, OoxPdfDocxMarkupGeometryMode.PreserveDocumentLayout).RenderBlankPages(doc, null, default).ToArray();
+        TestAssert.Equal(2, pages.Length);
+        string[] painted = pages.Select(page => string.Concat(DocxCommentsTests.ReadEmbeddedGlyphTextShows(page).Select(show => show.Text))).ToArray();
+        TestAssert.Contains("Page 1 of 2", painted[0]);
+        TestAssert.Contains("Page 2 of 2", painted[1]);
+        TestAssert.DoesNotContain("of 9", string.Concat(painted));
+    }
+
+    public static void DocxComplexPageCountersWithCustomFormatsKeepCachedText()
+    {
+        foreach (var (code, cached) in new[] { ("PAGE \\* ROMAN \\* MERGEFORMAT", "IV"), ("PAGE \\* Arabic \\* roman", "iv"), ("NUMPAGES \\# \"00\"", "09"), ("PAGE \\* ArabicDash", "- 4 -") })
+        {
+            var (doc, diagnostics, _) = Read(Paragraph(Field(code, Text(cached))));
+            TestAssert.Equal(cached, Display(doc));
+            NoFieldRisk(diagnostics);
+        }
+    }
+
     public static void DocxMalformedAndUncachedComplexFieldsRetainFallback()
     {
         foreach (string content in new[] { Begin + Code("DATE") + End, End, Separate, Code("SEQ Figure") })

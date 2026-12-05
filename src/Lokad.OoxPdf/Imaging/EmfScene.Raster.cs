@@ -51,6 +51,8 @@ internal sealed partial class EmfScene
         {
             if (width == 0 || height == 0 || rop == 0xAA) return;
             if (DependsOn(rop, 2)) throw new NotSupportedException("EMF raster operation requires a missing source bitmap.");
+            // GDI paints nothing for a pattern operation with the hollow (null) brush.
+            if (DependsOn(rop, 4) && ((BrushObject)dc.Brush).IsNull) return;
             ops.Add(Pixels(new EmfMatrix(width, 0, 0, height, x, y).Then(LogicalToDevice()),
                 1, 1, [0, 0, 0], null, dc.Clip, rop, RasterPattern(rop)));
         }

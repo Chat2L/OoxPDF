@@ -14,10 +14,12 @@ also display that result. Explicitly empty separated results remain empty. Cache
 HYPERLINK results produce PDF URI/bookmark links, and REF/PAGEREF with `\h` produce
 bookmark links. An enclosing OOXML hyperlink retains ownership of its existing link.
 
-Plain PAGE and NUMPAGES (including MERGEFORMAT/CHARFORMAT) retain the existing dynamic
-page-counter behavior so they follow the output pagination. Complex counters with
-presentation switches, such as `PAGE \* ROMAN`, use their cached display text instead
-of replacing it with an unformatted decimal. Multi-paragraph complex field results
+PAGE and NUMPAGES retain the existing dynamic page-counter behavior, so they follow the
+output pagination, when every switch keeps the default decimal display: `\* Arabic`,
+`\* MERGEFORMAT` and `\* CHARFORMAT` in any order or case (Word's "Page X of Y" writes
+`PAGE \* Arabic \* MERGEFORMAT`). Complex counters with other presentation switches,
+such as `PAGE \* ROMAN`, use their cached display text instead of replacing it with an
+unformatted decimal. Multi-paragraph complex field results
 retain their cached display and field ownership in subsequent paragraphs.
 
 Uncached unsupported fields, orphan separators/end markers/instructions, unsupported

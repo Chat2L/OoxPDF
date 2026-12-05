@@ -112,11 +112,21 @@ internal sealed partial class DocxReader
     {
         if (ResolveFieldKind(instruction) is not (DocxFieldKind.Page or DocxFieldKind.NumPages)) return false;
         string[] tokens = instruction.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        // Page counters without a presentation switch remain dynamic. Number/date picture
+        // Page counters remain dynamic when every switch keeps the default decimal display:
+        // Arabic is that default, and MERGEFORMAT/CHARFORMAT only carry formatting. Word's
+        // "Page X of Y" writes `PAGE \* Arabic \* MERGEFORMAT`. Other number/date picture
         // switches and nested/cross-paragraph fields use the authored cached display instead.
-        return tokens.Length == 1 || tokens.Length == 3 && tokens[1] == "\\*" &&
-            (tokens[2].Equals("MERGEFORMAT", StringComparison.OrdinalIgnoreCase) ||
-             tokens[2].Equals("CHARFORMAT", StringComparison.OrdinalIgnoreCase));
+        for (int i = 1; i < tokens.Length; i++)
+        {
+            string format;
+            if (tokens[i] == "\\*" && i + 1 < tokens.Length) format = tokens[++i];
+            else if (tokens[i].StartsWith("\\*", StringComparison.Ordinal) && tokens[i].Length > 2) format = tokens[i][2..];
+            else return false;
+            if (!format.Equals("Arabic", StringComparison.OrdinalIgnoreCase) &&
+                !format.Equals("MERGEFORMAT", StringComparison.OrdinalIgnoreCase) &&
+                !format.Equals("CHARFORMAT", StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
     }
 
     private static DocxHyperlinkSpan? ComplexHyperlink(string instruction, int sourceStart, int sourceCount,
