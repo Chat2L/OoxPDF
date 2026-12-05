@@ -53,6 +53,17 @@ internal sealed partial class EmfScene
             if (DependsOn(rop, 2)) throw new NotSupportedException("EMF raster operation requires a missing source bitmap.");
             // GDI paints nothing for a pattern operation with the hollow (null) brush.
             if (DependsOn(rop, 4) && ((BrushObject)dc.Brush).IsNull) return;
+            if (!DependsOn(rop, 1))
+            {
+                // Brush-only results (PATCOPY, NOTPATCOPY, BLACKNESS, WHITENESS) are solid fills.
+                // Keep them as exact vector rectangles: Excel draws table gridlines this way,
+                // and device-pixel snapping thickens every rule.
+                uint pattern = RasterPattern(rop);
+                uint color = RasterByte(rop, (byte)pattern, 0, 0) | (uint)RasterByte(rop, (byte)(pattern >> 8), 0, 0) << 8 |
+                    (uint)RasterByte(rop, (byte)(pattern >> 16), 0, 0) << 16;
+                ops.Add(new EmfPathOp { Segments = MapToDevice(RectanglePath(x, y, x + width, y + height)), FillColor = color, Clip = dc.Clip });
+                return;
+            }
             ops.Add(Pixels(new EmfMatrix(width, 0, 0, height, x, y).Then(LogicalToDevice()),
                 1, 1, [0, 0, 0], null, dc.Clip, rop, RasterPattern(rop)));
         }

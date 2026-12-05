@@ -40,13 +40,8 @@ internal static class EmfRasterTests
         var scene = EmfScene.Read(Emf(2, 1, Blt(81, 0xCC, [10, 20, 30, 40, 50, 60]), Blt(76, 0x55, null)));
         using var inverted = scene.DecodeBitmap((EmfBitmapOp)scene.Ops[^1]);
         TestAssert.True(inverted.Rgb.SequenceEqual(new byte[] {245,235,225,215,205,195}), "DSTINVERT must read the existing pixels.");
-        foreach (byte rop in new byte[] {0x00, 0xFF, 0xF0, 0x0F})
-        {
-            scene = EmfScene.Read(Emf(2, 1, Blt(76, rop, null)));
-            using var fill = scene.DecodeSingleBitmap();
-            byte color = rop is 0xFF or 0xF0 ? (byte)255 : (byte)0;
-            TestAssert.True(fill.Rgb.All(v => v == color), "Source-free fill must render its raster operation.");
-        }
+        // Brush-only fills (0x00, 0xFF, 0xF0, 0x0F) render as vector rectangles:
+        // EmfBrushOnlyRopsPaintExactVectorRectangles checks their colors.
         TestAssert.Equal(0, EmfScene.Read(Emf(2, 1, Blt(76, 0xAA, null))).Ops.Count);
     }
 
@@ -67,6 +62,26 @@ internal static class EmfRasterTests
             TestAssert.Equal(0, EmfScene.Read(Emf(2, 1, nullBrush, Blt(76, rop, null))).Ops.Count);
         // Source-and-pattern operations with the hollow brush are not evaluated yet and stay diagnosed.
         TestAssert.Throws<NotSupportedException>(() => EmfScene.Read(Emf(2, 1, nullBrush, Blt(76, 0xC0, picture))));
+    }
+
+    // Excel pastes table gridlines as PATCOPY rectangles one logical unit thick. Before ROP3
+    // evaluation they painted as exact vector fills; snapping them to device pixels turned
+    // 0.65 pt rules into 1 pt rules across whole production tables.
+    public static void EmfBrushOnlyRopsPaintExactVectorRectangles()
+    {
+        foreach (var (rop, color) in new (byte Rop, uint Color)[] { (0xF0, 0x00FFFFFFu), (0x0F, 0u), (0x00, 0u), (0xFF, 0x00FFFFFFu) })
+        {
+            var fill = (EmfPathOp)EmfScene.Read(Emf(2, 1, Blt(76, rop, null))).Ops.Single();
+            TestAssert.Equal<uint?>(color, fill.FillColor);
+            TestAssert.True(fill.Stroke is null, "A brush-only raster operation is an unstroked fill.");
+        }
+        byte[] redBrush = Record(39, 24); Put(redBrush, 8, 1); Put(redBrush, 16, 0x0000FF);
+        byte[] selectRed = Record(37, 12); Put(selectRed, 8, 1);
+        var red = (EmfPathOp)EmfScene.Read(Emf(2, 1, redBrush, selectRed, Blt(77, 0xF0, null))).Ops.Single();
+        TestAssert.Equal<uint?>(0x0000FFu, red.FillColor);
+        var scene = EmfScene.Read(Emf(2, 1, redBrush, selectRed, Blt(76, 0xF0, null), Blt(76, 0x55, null)));
+        using var inverted = scene.DecodeBitmap((EmfBitmapOp)scene.Ops[^1]);
+        TestAssert.True(inverted.Rgb.SequenceEqual(new byte[] { 0, 255, 255, 0, 255, 255 }), "DSTINVERT must read the vector PATCOPY fill.");
     }
 
     public static void EmfDestinationCompositingRespectsExcludedClipHoles()
