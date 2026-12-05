@@ -87,6 +87,7 @@ internal sealed partial class DocxReader
         void EmitStaticPayloadDiagnostics(XDocument probeDocument, string probePartName)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (probeDocument.Root is { } fieldRoot) PrepareComplexFields(fieldRoot, cancellationToken);
             if (HasUnsupportedComplexFields(probeDocument))
             {
                 Emit("DOCX_UNSUPPORTED_COMPLEX_FIELD", "complex field", probePartName, "Ignored", false);
@@ -704,6 +705,10 @@ internal sealed partial class DocxReader
 
     private static bool HasUnsupportedComplexFields(XDocument document)
     {
+        // The manual-break splitter clones run fragments without field-state annotations.
+        // Retain fallback until those fragments can carry complete result ownership.
+        if (document.Descendants(WordprocessingNamespace + "fldChar").Any(e =>
+            e.Annotation<ComplexInstructionPlan>()?.Field.RequiresManualSplit == true)) return true;
             bool IsSupportedComplexFieldRunChild(XElement element)
             {
                 XElement? run = element.Parent;
@@ -715,8 +720,7 @@ internal sealed partial class DocxReader
             bool IsUnsupportedUnclosedComplexField(
                 DocxComplexFieldScanState field)
             {
-                return ResolveFieldPlaceholder(field.Instruction.ToString()) is null &&
-                    (!field.HasSeparate || !field.HasCachedResult);
+                return !CanComputeComplexField(field.Instruction.ToString()) && !field.HasSeparate;
             }
 
         var fields = new List<DocxComplexFieldScanState>();
@@ -838,7 +842,7 @@ internal sealed partial class DocxReader
                 }
 
                 (StringBuilder instruction, bool hasSeparate, _, bool hasCachedResult) = fields[^1];
-                if (ResolveFieldPlaceholder(instruction.ToString()) is null && (!hasSeparate || !hasCachedResult))
+                if (!CanComputeComplexField(instruction.ToString()) && !hasSeparate)
                 {
                     return true;
                 }

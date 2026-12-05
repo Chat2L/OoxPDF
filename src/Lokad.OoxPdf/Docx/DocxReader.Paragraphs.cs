@@ -27,6 +27,7 @@ internal sealed partial class DocxReader
         bool retainBalloonParagraphMark = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        PrepareComplexFields(paragraph.Ancestors().LastOrDefault() ?? paragraph, cancellationToken);
         XElement? paragraphProperties = paragraph.Element(WordprocessingNamespace + "pPr");
         string? authoredParagraphStyleId = ReadParagraphStyleId(paragraphProperties);
         string? paragraphStyleId = authoredParagraphStyleId;
@@ -73,6 +74,21 @@ internal sealed partial class DocxReader
         AddRevisions(paragraphRevisions, paragraphMarkRevisions);
         bool pageInstructionSeen = false;
         var complexFieldStack = new List<DocxComplexFieldState>();
+        if (paragraph.Annotation<ComplexParagraphPlan>() is { } continuation)
+        {
+            foreach (var item in continuation.Fields)
+            {
+                if (item.Field.Begin.Parent is null) continue; // nested instruction removed by normalization
+                var state = new DocxComplexFieldState(0, 0, 0, complexFieldStack.Count)
+                {
+                    InResult = item.InResult, HasSeparate = item.InResult,
+                    UseCachedResult = item.Field.UseCached,
+                    HasHyperlinkContainer = item.Field.Begin.Ancestors(WordprocessingNamespace + "hyperlink").Any()
+                };
+                state.Instruction.Append(item.Prefix);
+                complexFieldStack.Add(state);
+            }
+        }
         int sourceRunIndex = 0;
         foreach (XElement child in paragraph.Elements())
         {
@@ -794,7 +810,11 @@ internal sealed partial class DocxReader
                     currentSourceRunIndex,
                     runs.Count,
                     runs.Sum(run => run.Text.Length),
-                    complexFieldStack.Count));
+                    complexFieldStack.Count)
+                {
+                    UseCachedResult = fieldChar.Annotation<ComplexInstructionPlan>()?.Field.UseCached == true,
+                    HasHyperlinkContainer = fieldChar.Ancestors(WordprocessingNamespace + "hyperlink").Any()
+                });
                 return;
             }
 
@@ -833,8 +853,8 @@ internal sealed partial class DocxReader
             {
                 DocxComplexFieldState field = complexFieldStack[fieldIndex];
                 string instruction = field.Instruction.ToString();
-                string? placeholder = ResolveFieldPlaceholder(instruction);
-                if (placeholder is null && (!field.HasSeparate || !field.HasCachedResult))
+                string? placeholder = field.UseCachedResult ? null : ResolveFieldPlaceholder(instruction);
+                if (placeholder is null && !field.HasSeparate)
                 {
                     continue;
                 }
@@ -848,7 +868,7 @@ internal sealed partial class DocxReader
         void AddComplexFieldReference(DocxComplexFieldState field, string? instruction, string? placeholder)
         {
             instruction ??= field.Instruction.ToString();
-            placeholder ??= ResolveFieldPlaceholder(instruction);
+            placeholder ??= field.UseCachedResult ? null : ResolveFieldPlaceholder(instruction);
             int textRunIndex = field.ResultRunCount == 0 && !field.PlaceholderEmitted
                 ? runs.Count
                 : field.TextRunIndex;
@@ -872,6 +892,14 @@ internal sealed partial class DocxReader
                 field.ResultRunCount,
                 fieldReferences: fieldReferences,
                 runs: runs);
+            if (field.RendersCachedResult && !field.HasHyperlinkContainer && field.ResultRunCount > 0)
+            {
+                var displayed = runs.Skip(textRunIndex).Take(field.ResultRunCount).ToArray();
+                if (displayed.Length > 0 && ComplexHyperlink(instruction, displayed[0].SourceRunIndex,
+                    displayed[^1].SourceRunIndex - displayed[0].SourceRunIndex + 1, textRunIndex, displayed.Length,
+                    displayed.Sum(run => run.Text.Length)) is { } link)
+                    hyperlinkSpans.Add(link);
+            }
         }
 
         void AddComplexFieldInstruction(
@@ -927,7 +955,9 @@ internal sealed partial class DocxReader
 
             field.Instruction.Append(instructionText);
             field.InstructionRunCount++;
-            string? fieldPlaceholder = ResolveFieldPlaceholder(field.Instruction.ToString());
+            string completeInstruction = instruction?.Annotation<ComplexInstructionPlan>()?.Field.Instruction.ToString()
+                ?? field.Instruction.ToString();
+            string? fieldPlaceholder = field.UseCachedResult ? null : ResolveFieldPlaceholder(completeInstruction);
             if (fieldPlaceholder is not null && !field.PlaceholderEmitted)
             {
                 field.EnsureTextSpan(runs.Count, runs.Sum(run => run.Text.Length));
@@ -941,7 +971,7 @@ internal sealed partial class DocxReader
                     sourceTextOffsetInRun: 0,
                     revision,
                     revisions,
-                    ResolveFieldKind(field.Instruction.ToString()));
+                    ResolveFieldKind(completeInstruction));
                 field.ResultRunCount += runs.Count - runsBefore;
                 field.PlaceholderEmitted = true;
                 currentPageInstructionSeen = true;

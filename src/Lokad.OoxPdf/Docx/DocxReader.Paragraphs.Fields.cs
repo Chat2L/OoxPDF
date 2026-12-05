@@ -36,7 +36,8 @@ internal sealed partial class DocxReader
                     length++;
                 }
 
-                return length == 0 ? null : trimmed[..length].ToString().ToUpperInvariant();
+                return length == 0 || length < trimmed.Length && !char.IsWhiteSpace(trimmed[length])
+                    ? null : trimmed[..length].ToString().ToUpperInvariant();
             }
 
         string? opcode = ReadFieldOpcode(instruction);

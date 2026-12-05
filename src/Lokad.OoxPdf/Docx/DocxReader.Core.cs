@@ -50,6 +50,7 @@ internal sealed partial class DocxReader
         OoxPdfDocxMarkupMode revisionFilteringMarkupMode = ResolveRevisionFilteringMarkupMode(markupMode, documentSettings);
         DocxMarkupContext markupContext = DocxMarkupContext.FromMode(markupMode).ApplyDocumentSettings(documentSettings);
         DocxCommentAnchorInventory commentAnchorInventory = ReadCommentAnchorInventory(document, revisionFilteringMarkupMode);
+        if (document.Root is { } fieldRoot) PrepareComplexFields(fieldRoot, cancellationToken);
         var equationDiagnostics = new List<OoxPdfDiagnostic>();
         int equationSourceCount = 0;
         foreach (XElement equation in document.Descendants(MathNamespace + "oMath"))
