@@ -10,6 +10,7 @@ internal static class TestCatalog
     [
         .. FromType("api", typeof(PublicApiTests)),
         .. FromType("pptx-images", typeof(TiffImageTests)),
+        .. FromType("pptx-images", typeof(EmfRasterTests)),
         .. FromType("pptx-typography", typeof(PptxNativeMathTests)),
         .. FromType("api", typeof(TestRunnerTests)),
         .. FromType("rendering-portable", typeof(PortableRenderingTests)),

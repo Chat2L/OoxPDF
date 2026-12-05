@@ -6,9 +6,9 @@ namespace Lokad.OoxPdf.Imaging;
 // bitmaps whose coordinates are device pixels of the reference device. Text becomes
 // filled glyph outlines from the fonts the caller supplies. Windows Metafiles (MS-WMF)
 // play through the same device context, with the picture window as the device.
-// Anything that cannot be reproduced faithfully (arcs, raster operations, regions
+// Anything that cannot be reproduced faithfully (arcs, unresolved destination raster operations, regions
 // other than rectangles, glyph-index text, characters no installed font draws,
-// EMF+-only files) throws NotSupportedException so the caller keeps its
+// unsupported EMF+ drawing records) throws NotSupportedException so the caller keeps its
 // IMAGE_UNSUPPORTED_FORMAT diagnostic. EMF+ dual files are rendered from their EMF
 // records and the EMF+ comments are ignored.
 
@@ -75,6 +75,13 @@ internal readonly record struct EmfTextGlyph(Lokad.OoxPdf.Fonts.OpenTypeFont Fon
 
 internal sealed class EmfBitmapOp : EmfOp
 {
+    // Generated pixels are owned managed arrays; DIB-backed operations retain offsets instead.
+    public byte[]? Rgb { get; init; }
+    public byte[]? Alpha { get; init; }
+    public byte RasterOperation { get; init; } = 0xCC;
+    public uint Pattern { get; init; }
+    public bool RasterMask { get; init; }
+
     // Maps the unit square of the cropped bitmap (t = 0 at its top edge) to device pixels.
     public required EmfMatrix UnitToDevice { get; init; }
 
@@ -205,6 +212,9 @@ internal sealed partial class EmfScene
     // Decodes the DIB and crops it to the record's source rectangle.
     public DecodedPixels DecodeBitmap(EmfBitmapOp bitmap, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (bitmap.Rgb is not null)
+            return new DecodedPixels(bitmap.SrcWidth, bitmap.SrcHeight, bitmap.Rgb, bitmap.Alpha);
         using DecodedPixels whole = DibImage.ReadOwned(Data, bitmap.InfoOffset, bitmap.InfoLength, bitmap.BitsOffset, bitmap.BitsLength, 0, cancellationToken);
         int x0 = bitmap.SrcX, y0 = bitmap.SrcY, width = bitmap.SrcWidth, height = bitmap.SrcHeight;
         if (x0 < 0 || y0 < 0 || width <= 0 || height <= 0 || x0 + width > whole.Width || y0 + height > whole.Height)
@@ -365,16 +375,12 @@ internal sealed partial class EmfScene
                 position += size;
             }
 
-            if (emfPlusOnly)
-            {
-                throw new NotSupportedException("EMF+-only metafile has no EMF drawing records.");
-            }
-
-            return new EmfScene(data, frameLeft, frameTop, frameWidth, frameHeight, ops);
+            return new EmfScene(data, frameLeft, frameTop, frameWidth, frameHeight, ResolveRasterOperations());
         }
 
         private void PlayRecord(int type, int p, int size)
         {
+            if (emfPlusOnly && type != 70) return;
             switch (type)
             {
                 case 70: // EMR_COMMENT
@@ -449,10 +455,15 @@ internal sealed partial class EmfScene
                 case 43: Shape(RectanglePath(I32(p + 8), I32(p + 12), I32(p + 16), I32(p + 20))); break;
                 case 42: Shape(EllipsePath(I32(p + 8), I32(p + 12), I32(p + 16), I32(p + 20))); break;
                 case 44: Shape(RoundRectanglePath(I32(p + 8), I32(p + 12), I32(p + 16), I32(p + 20), I32(p + 24), I32(p + 28))); break;
-                case 81: StretchDibits(p); break;
+                case 81: RequireRecord(size, 80); StretchDibits(p); break;
+                case 80: RequireRecord(size, 76); SetDibits(p); break;
+                case 78: RequireRecord(size, 128); MaskBlt(p); break;
+                case 79: RequireRecord(size, 140); PlgBlt(p); break;
+                case 114: RequireRecord(size, 108); AlphaBlend(p); break;
+                case 116: RequireRecord(size, 108); TransparentBlt(p); break;
                 case 118: GradientFill(p, size); break;
-                case 76: BitBlt(p, stretch: false); break;
-                case 77: BitBlt(p, stretch: true); break;
+                case 76: RequireRecord(size, 100); BitBlt(p, stretch: false); break;
+                case 77: RequireRecord(size, 108); BitBlt(p, stretch: true); break;
                 case 83: ExtTextOut(p, size, wide: false); break;
                 case 84: ExtTextOut(p, size, wide: true); break;
                 case 93: case 94:
@@ -469,21 +480,6 @@ internal sealed partial class EmfScene
                     break;
                 default:
                     throw new NotSupportedException($"EMF record type {type} is not supported.");
-            }
-        }
-
-        private void ReadComment(int p, int size)
-        {
-            // EMR_COMMENT: byte count, then data. "EMF+" marks an EMF+ record stream;
-            // its header record says whether the plain EMF records duplicate the drawing.
-            if (size >= 28 && I32(p + 8) >= 16 && I32(p + 12) == 0x2B464D45)
-            {
-                int emfPlusType = data[p + 16] | (data[p + 17] << 8);
-                int flags = data[p + 18] | (data[p + 19] << 8);
-                if (emfPlusType == 0x4001 && (flags & 1) == 0)
-                {
-                    emfPlusOnly = true;
-                }
             }
         }
 
@@ -1127,54 +1123,9 @@ internal sealed partial class EmfScene
             }
         }
 
-        private void StretchDibits(int p)
-        {
-            if (I32(p + 68) != 0x00CC0020)
-            {
-                throw new NotSupportedException("EMF bitmap raster operation is not supported.");
-            }
-
-            AddBitmap(I32(p + 24), I32(p + 28), I32(p + 72), I32(p + 76), I32(p + 32), I32(p + 36), I32(p + 40), I32(p + 44),
-                I32(p + 48), I32(p + 52), I32(p + 56), I32(p + 60), I32(p + 64), p);
-        }
-
-        private void BitBlt(int p, bool stretch)
-        {
-            int rop = I32(p + 40);
-            int x = I32(p + 24), y = I32(p + 28), width = I32(p + 32), height = I32(p + 36);
-            int infoLength = I32(p + 88);
-            if (infoLength == 0)
-            {
-                // No source bitmap: solid fills only.
-                uint? color = rop switch
-                {
-                    0x00F00021 => CurrentFill(),
-                    0x00000042 => 0u,
-                    0x00FF0062 => 0x00FFFFFFu,
-                    0x00AA0029 => null, // the destination is left unchanged
-                    _ => throw new NotSupportedException("EMF bit-block transfer operation is not supported.")
-                };
-                if (color is { } fillColor)
-                {
-                    ops.Add(new EmfPathOp { Segments = MapToDevice(RectanglePath(x, y, x + width, y + height)), FillColor = fillColor, Clip = dc.Clip });
-                }
-
-                return;
-            }
-
-            if (rop != 0x00CC0020)
-            {
-                throw new NotSupportedException("EMF bitmap raster operation is not supported.");
-            }
-
-            int sourceWidth = stretch ? I32(p + 100) : width;
-            int sourceHeight = stretch ? I32(p + 104) : height;
-            AddBitmap(x, y, width, height, I32(p + 44), I32(p + 48), sourceWidth, sourceHeight,
-                I32(p + 84), infoLength, I32(p + 92), I32(p + 96), I32(p + 80), p);
-        }
-
         private void AddBitmap(int destX, int destY, int destWidth, int destHeight, int srcX, int srcY, int srcWidth, int srcHeight,
-            int infoOffsetInRecord, int infoLength, int bitsOffsetInRecord, int bitsLength, int usage, int recordStart)
+            int infoOffsetInRecord, int infoLength, int bitsOffsetInRecord, int bitsLength, int usage, int recordStart,
+            byte rop = 0xCC, uint pattern = 0, bool dibCoordinates = true, int recordLength = -1)
         {
             if (usage != 0)
             {
@@ -1186,30 +1137,45 @@ internal sealed partial class EmfScene
                 throw new NotSupportedException("EMF bitmap record carries no source bitmap.");
             }
 
-            int infoOffset = recordStart + infoOffsetInRecord;
-            int bitsOffset = recordStart + bitsOffsetInRecord;
+            if (recordLength >= 0 && (infoOffsetInRecord + (long)infoLength > recordLength ||
+                bitsOffsetInRecord + (long)bitsLength > recordLength))
+                throw new InvalidDataException("EMF bitmap extends beyond its record.");
+            int infoOffset = checked(recordStart + infoOffsetInRecord);
+            int bitsOffset = checked(recordStart + bitsOffsetInRecord);
             if (infoOffset < 0 || infoOffset + (long)infoLength > data.Length || bitsOffset < 0 || bitsOffset + (long)bitsLength > data.Length)
             {
                 throw new InvalidDataException("EMF bitmap data extends beyond the end of the file.");
             }
 
             (int bitmapWidth, int bitmapHeight) = DibImage.ReadSize(data.AsSpan(infoOffset, infoLength));
-            bool bottomUp = I32(infoOffset + 8) > 0;
+            bool bottomUp = dibCoordinates && I32(infoOffset + 8) > 0;
+            ImagePixelBudget.Check(bitmapWidth, bitmapHeight, "EMF DIB");
             int compression = I32(infoOffset + 16);
             if (compression is 1 or 2)
             {
                 throw new NotSupportedException("EMF run-length encoded bitmaps are not supported.");
             }
 
-            if (destWidth == 0 || destHeight == 0 || srcWidth <= 0 || srcHeight <= 0)
+            if (destWidth == 0 || destHeight == 0 || srcWidth == 0 || srcHeight == 0)
             {
                 return;
             }
 
+            // Normalize negative source extents while preserving the mirrored destination mapping.
+            if (srcWidth < 0)
+            {
+                srcX = checked(srcX + srcWidth); srcWidth = checked(-srcWidth);
+                destX = checked(destX + destWidth); destWidth = checked(-destWidth);
+            }
+            if (srcHeight < 0)
+            {
+                srcY = checked(srcY + srcHeight); srcHeight = checked(-srcHeight);
+                destY = checked(destY + destHeight); destHeight = checked(-destHeight);
+            }
             // Source rectangles of bottom-up bitmaps count rows from the bottom edge.
-            int topDownY = bottomUp ? bitmapHeight - (srcY + srcHeight) : srcY;
-            int x0 = Math.Max(srcX, 0), x1 = Math.Min(srcX + srcWidth, bitmapWidth);
-            int y0 = Math.Max(topDownY, 0), y1 = Math.Min(topDownY + srcHeight, bitmapHeight);
+            int topDownY = bottomUp ? checked(bitmapHeight - checked(srcY + srcHeight)) : srcY;
+            int x0 = Math.Max(srcX, 0), x1 = Math.Min(checked(srcX + srcWidth), bitmapWidth);
+            int y0 = Math.Max(topDownY, 0), y1 = Math.Min(checked(topDownY + srcHeight), bitmapHeight);
             if (x1 <= x0 || y1 <= y0)
             {
                 return;
@@ -1221,6 +1187,7 @@ internal sealed partial class EmfScene
             var unitToLogical = new EmfMatrix(destWidth * (fx1 - fx0), 0d, 0d, destHeight * (fy1 - fy0), destX + destWidth * fx0, destY + destHeight * fy0);
             ops.Add(new EmfBitmapOp
             {
+                RasterOperation = rop, Pattern = pattern,
                 UnitToDevice = unitToLogical.Then(LogicalToDevice()),
                 InfoOffset = infoOffset,
                 InfoLength = infoLength,
